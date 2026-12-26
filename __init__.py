@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Render Manager",
     "author": "BlenderBob, TinkerBoi, MJ",
-    "version": (3, 0, 11),
+    "version": (3, 1, 0),
     "blender": (4, 2, 0),
     "description": "Manage render visibility, passes, collections and node-based file outputs",
     "warning": "",

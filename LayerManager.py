@@ -125,6 +125,117 @@ def get_pass_name(pass_name):
 
 
 
+# --------------------------------------------------------------------------
+# Passes turned on by Render Manager itself
+# --------------------------------------------------------------------------
+# Some options need render passes the artist did not ask for (the denoiser needs
+# Normal, "Combine" needs direct + indirect + color). Those passes are remembered
+# on the view layer so they can be:
+#   - kept out of the EXR (they are only ingredients, not requested outputs)
+#   - turned back off as soon as the option that needed them is turned off
+AUTO_PASSES_KEY = "render_manager_auto_passes"
+
+
+def auto_pass_id(prop_path, prop_name):
+    return f"{prop_path}:{prop_name}"
+
+
+def get_auto_passes(view_layer):
+    return [p for p in str(view_layer.get(AUTO_PASSES_KEY, "")).split(",") if p]
+
+
+def set_auto_passes(view_layer, pass_ids):
+    if pass_ids:
+        view_layer[AUTO_PASSES_KEY] = ",".join(pass_ids)
+    elif AUTO_PASSES_KEY in view_layer:
+        del view_layer[AUTO_PASSES_KEY]
+
+
+def _pass_container(view_layer, prop_path):
+    return getattr(view_layer, prop_path, None) if prop_path else view_layer
+
+
+def restore_auto_passes(view_layer):
+    """Turn off every pass Render Manager enabled last time, giving back the artist's own selection."""
+    for pass_id in get_auto_passes(view_layer):
+        prop_path, _, prop_name = pass_id.partition(":")
+        container = _pass_container(view_layer, prop_path)
+        if container is not None and hasattr(container, prop_name):
+            setattr(container, prop_name, False)
+    set_auto_passes(view_layer, [])
+
+
+def auto_enable_pass(view_layer, prop_path, prop_name):
+    """Enable a pass because an option needs it. Passes the artist already enabled are left alone."""
+    container = _pass_container(view_layer, prop_path)
+    if container is None or not hasattr(container, prop_name):
+        return
+    if getattr(container, prop_name):
+        return
+    setattr(container, prop_name, True)
+    pass_ids = get_auto_passes(view_layer)
+    pass_ids.append(auto_pass_id(prop_path, prop_name))
+    set_auto_passes(view_layer, pass_ids)
+
+
+def auto_pass_socket_names(view_layer):
+    """Render Layers socket names of the passes Render Manager enabled by itself."""
+    names = {
+        ":use_pass_normal": "Normal",
+        ":use_pass_diffuse_direct": get_pass_name("diffuse_direct"),
+        ":use_pass_diffuse_indirect": get_pass_name("diffuse_indirect"),
+        ":use_pass_diffuse_color": get_pass_name("diffuse_color"),
+        ":use_pass_glossy_direct": get_pass_name("glossy_direct"),
+        ":use_pass_glossy_indirect": get_pass_name("glossy_indirect"),
+        ":use_pass_glossy_color": get_pass_name("glossy_color"),
+        ":use_pass_transmission_direct": get_pass_name("transmission_direct"),
+        ":use_pass_transmission_indirect": get_pass_name("transmission_indirect"),
+        ":use_pass_transmission_color": get_pass_name("transmission_color"),
+        "eevee:use_pass_transparent": get_pass_name("transparent"),
+    }
+    return {names[p] for p in get_auto_passes(view_layer) if p in names}
+
+
+# Passes "Combine" needs for each combined output. A group is only combined when
+# the artist enabled at least one of its passes on that layer.
+COMBINE_GROUPS_CYCLES = [
+    [("", "use_pass_diffuse_direct"), ("", "use_pass_diffuse_indirect"), ("", "use_pass_diffuse_color")],
+    [("", "use_pass_glossy_direct"), ("", "use_pass_glossy_indirect"), ("", "use_pass_glossy_color")],
+    [("", "use_pass_transmission_direct"), ("", "use_pass_transmission_indirect"), ("", "use_pass_transmission_color")],
+]
+COMBINE_GROUPS_EEVEE = [
+    [("", "use_pass_diffuse_direct"), ("", "use_pass_diffuse_color")],
+    [("", "use_pass_glossy_direct"), ("", "use_pass_glossy_color")],
+]
+
+
+def enable_combine_groups(view_layer, groups):
+    for group in groups:
+        wanted = any(
+            getattr(_pass_container(view_layer, path), name, False)
+            for path, name in group
+            if _pass_container(view_layer, path) is not None
+        )
+        if wanted:
+            for path, name in group:
+                auto_enable_pass(view_layer, path, name)
+
+
+def find_other_scene_layers(node_tree, scene):
+    """(scene, view layer) for each Render Layers node in the tree that points at another scene."""
+    found = []
+    for node in node_tree.nodes:
+        if node.bl_idname != "CompositorNodeRLayers":
+            continue
+        other = getattr(node, "scene", None)
+        if other is None or other == scene:
+            continue
+        view_layer = other.view_layers.get(node.layer)
+        if view_layer is not None and (other, view_layer) not in found:
+            found.append((other, view_layer))
+    return found
+
+
 RENDER_MANAGER_CLIPBOARD = {}
 
 def gather_layer_settings(layer):
@@ -431,6 +542,25 @@ class RENDER_MANAGER_OT_paste_layer_settings(bpy.types.Operator):
 # Operator: Render Layer Settings (Spreadsheet)
 # --------------------------------------------------------------------------
 
+class RENDER_MANAGER_OT_keep_auto_pass(bpy.types.Operator):
+    """Render Manager turned this pass on because Combine or Per Pass Denoising needs it. It is rendered but not written to the EXR, and it is turned off again when no longer needed. Click to keep it as a regular pass that is written to the EXR"""
+    bl_idname = "wm.render_manager_keep_auto_pass"
+    bl_label = "Keep Pass"
+    bl_options = {"REGISTER", "UNDO"}
+
+    layer_index: bpy.props.IntProperty()
+    pass_id: bpy.props.StringProperty()
+
+    def execute(self, context):
+        view_layers = context.scene.view_layers
+        if not 0 <= self.layer_index < len(view_layers):
+            return {'CANCELLED'}
+        vl = view_layers[self.layer_index]
+        set_auto_passes(vl, [p for p in get_auto_passes(vl) if p != self.pass_id])
+        self.report({'INFO'}, "Pass kept. Press Create Render Nodes to write it to the EXR.")
+        return {'FINISHED'}
+
+
 class RENDER_MANAGER_OT_view_layer_settings(bpy.types.Operator):
     """Show a pop-up table to toggle passes per View Layer."""
     bl_idname = "wm.view_layer_settings"
@@ -545,7 +675,13 @@ class RENDER_MANAGER_OT_view_layer_settings(bpy.types.Operator):
                     else:
                         subcol = sub2
                     if data_ref and hasattr(data_ref, prop_name):
-                        subcol.prop(data_ref, prop_name, text="")
+                        if auto_pass_id(prop_path, prop_name) in get_auto_passes(vl):
+                            # Turned on by Render Manager, not by the artist
+                            op = subcol.operator("wm.render_manager_keep_auto_pass", text="", icon='AUTO', depress=True)
+                            op.layer_index = j
+                            op.pass_id = auto_pass_id(prop_path, prop_name)
+                        else:
+                            subcol.prop(data_ref, prop_name, text="")
                     else:
                         subcol.label(text="")
                     sub2 = subcol
@@ -992,6 +1128,9 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
 
         y_up = ensure_node_group("Y-Up")
         vector_node = ensure_node_group("Vector")
+        # Render Layers nodes the artist added for other scenes are remembered
+        # before the tree is rebuilt, and get their own row and file output.
+        other_scene_layers = find_other_scene_layers(node_tree, scene)
         node_tree.nodes.clear()
         column_spacing = 300
         row_spacing = -600
@@ -999,16 +1138,34 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
 
         composite_node = create_output_node(node_tree)
         composite_node.location = (7 * column_spacing, 0)
-        engine = scene.render.engine.upper()
-        combine_diff_glossy_active = scene.render_manager.combine_diff_glossy and "CYCLES" in engine
-        combine_diff_glossy_eevee_active = scene.render_manager.combine_diff_glossy_eevee and "EEVEE" in engine
 
-        for i, vl in enumerate(scene.view_layers):
+        layer_entries = [(scene, vl) for vl in scene.view_layers] + other_scene_layers
+
+        for i, (src_scene, vl) in enumerate(layer_entries):
+            from_other_scene = src_scene != scene
+            # Each scene renders with its own engine (e.g. Eevee masks next to a Cycles beauty)
+            engine = src_scene.render.engine.upper()
+            combine_diff_glossy_active = scene.render_manager.combine_diff_glossy and "CYCLES" in engine
+            combine_diff_glossy_eevee_active = scene.render_manager.combine_diff_glossy_eevee and "EEVEE" in engine
+
             clean_layer_name = vl.name.split("_", 1)[-1] if vl.name.startswith("layers_") else vl.name
+            if from_other_scene:
+                clean_layer_name = f"{src_scene.name}_{clean_layer_name}"
             if not vl.use:
                 continue
 
             used_slots = set()  # Reset per layer
+
+            # Start from the artist's own pass selection: undo what the previous
+            # run enabled by itself, then enable only what is needed this time.
+            restore_auto_passes(vl)
+
+            # Combine needs every sub-pass of a group, but only for the groups the
+            # artist actually uses on this layer.
+            if combine_diff_glossy_active:
+                enable_combine_groups(vl, COMBINE_GROUPS_CYCLES)
+            elif combine_diff_glossy_eevee_active:
+                enable_combine_groups(vl, COMBINE_GROUPS_EEVEE)
 
             # Per-pass denoising does NOT force-enable render passes (diffuse, glossy,
             # etc.) — it respects each layer's existing pass configuration and only
@@ -1017,7 +1174,8 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
             # automatically when a pass that depends on them is being denoised.
             needs_normal_data = False
             if scene.render_manager.denoise and "EEVEE" in engine:
-                scene.render.film_transparent = True
+                if not from_other_scene:
+                    scene.render.film_transparent = True
                 if scene.render_manager.denoise_diffuse and vl.use_pass_diffuse_direct:
                     needs_normal_data = True
                 if scene.render_manager.denoise_glossy and vl.use_pass_glossy_direct:
@@ -1035,7 +1193,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                 if scene.render_manager.denoise_ao and vl.use_pass_ambient_occlusion:
                     needs_normal_data = True
                 if needs_normal_data:
-                    vl.use_pass_normal = True
+                    auto_enable_pass(vl, "", "use_pass_normal")
 
             # When outputting light groups with "Include Combined RGBA" enabled, make
             # sure the combined beauty pass is generated even if the artist disabled it
@@ -1050,6 +1208,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
             x_pos = 0
             y_pos = i * row_spacing
             per_layer_node = node_tree.nodes.new(type="CompositorNodeRLayers")
+            per_layer_node.scene = src_scene
             per_layer_node.layer = vl.name
             per_layer_node.location = (x_pos, y_pos)
 
@@ -1165,14 +1324,16 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                         y_ups[pass_name] = y_up_node
                         node_tree.links.new(per_layer_node.outputs[pass_name], y_up_node.inputs[0])
 
-            # Create Alpha Over nodes
-            alpha_over = per_layer_node if i == 0 else node_tree.nodes.new("CompositorNodeAlphaOver")
-            if i != 0:
-                alpha_over.location = (x_pos + 6 * column_spacing, y_pos)
-                node_tree.links.new(per_layer_node.outputs["Image"], alpha_over.inputs[1])
-            if previous_alpha_node:
-                node_tree.links.new(previous_alpha_node.outputs["Image"], alpha_over.inputs[2])
-            previous_alpha_node = alpha_over
+            # Create Alpha Over nodes (layers from other scenes are only written to
+            # their own files, they are not merged into the final composite)
+            if not from_other_scene:
+                alpha_over = per_layer_node if i == 0 else node_tree.nodes.new("CompositorNodeAlphaOver")
+                if i != 0:
+                    alpha_over.location = (x_pos + 6 * column_spacing, y_pos)
+                    node_tree.links.new(per_layer_node.outputs["Image"], alpha_over.inputs[1])
+                if previous_alpha_node:
+                    node_tree.links.new(previous_alpha_node.outputs["Image"], alpha_over.inputs[2])
+                previous_alpha_node = alpha_over
 
             # Link Image and Alpha
             color_node_image_input_name = "rgba" if scene.render_manager.fixed_for_y_up else "Image"
@@ -1208,7 +1369,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
             needs_denoising_data = False
             if scene.render_manager.denoise and "CYCLES" in engine:
                 if scene.render_manager.denoise_image and vl.use_pass_diffuse_color:
-                    vl.use_pass_normal = True
+                    auto_enable_pass(vl, "", "use_pass_normal")
                 if scene.render_manager.denoise_diffuse and vl.use_pass_diffuse_direct:
                     needs_normal_data = combine_diff_glossy_active
                     needs_denoising_data = not combine_diff_glossy_active
@@ -1225,33 +1386,19 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                 if scene.render_manager.denoise_volumeind and vl.cycles.use_pass_volume_indirect:
                     needs_denoising_data = True
                 if scene.render_manager.denoise_shadow_catcher and vl.cycles.use_pass_shadow_catcher:
-                    vl.use_pass_normal = True
+                    auto_enable_pass(vl, "", "use_pass_normal")
                     needs_denoising_data = True
                 if scene.render_manager.denoise_alpha and vl.use_pass_diffuse_color:
-                    vl.use_pass_normal = True
+                    auto_enable_pass(vl, "", "use_pass_normal")
                     needs_denoising_data = True
                 if needs_denoising_data:
-                    vl.cycles.denoising_store_passes = True
+                    auto_enable_pass(vl, "cycles", "denoising_store_passes")
                 if needs_normal_data:
-                    vl.use_pass_normal = True
+                    auto_enable_pass(vl, "", "use_pass_normal")
 
-            if combine_diff_glossy_active or combine_diff_glossy_eevee_active:
-                if "CYCLES" in engine:
-                    vl.use_pass_diffuse_direct = True
-                    vl.use_pass_diffuse_indirect = True
-                    vl.use_pass_diffuse_color = True
-                    vl.use_pass_glossy_direct = True
-                    vl.use_pass_glossy_indirect = True
-                    vl.use_pass_glossy_color = True
-                    vl.use_pass_transmission_direct = True
-                    vl.use_pass_transmission_indirect = True
-                    vl.use_pass_transmission_color = True
-                elif "EEVEE" in engine:
-                    vl.use_pass_diffuse_direct = True
-                    vl.use_pass_diffuse_color = True
-                    vl.use_pass_glossy_direct = True
-                    vl.use_pass_glossy_color = True
-                    vl.eevee.use_pass_transparent = True
+            # Passes Render Manager enabled by itself are ingredients for Combine and
+            # the denoiser. They are not written to the EXR.
+            auto_sockets = auto_pass_socket_names(vl)
 
             # Handle Color Passes
             for pass_name in color_passes:
@@ -1610,7 +1757,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                         normal_socket is not None and not normal_socket.is_unavailable and
                         albedo_socket is not None and not albedo_socket.is_unavailable
                     )
-                    if ("CYCLES" in engine and scene.cycles.use_denoising
+                    if ("CYCLES" in engine and src_scene.cycles.use_denoising
                             and guides_available
                             and noisy_socket is not None and not noisy_socket.is_unavailable):
                         node_tree.links.new(per_layer_node.outputs["Image"], layer_color_node.inputs[color_node_image_input_name])
@@ -1660,6 +1807,8 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
             # Connect Data Passes
             data_output_node = layer_data_node if separate_data else layer_color_node
             for pass_name in data_passes:
+                if pass_name in auto_sockets:
+                    continue
                 if pass_name in per_layer_node.outputs:
                     data_slot = output_node_new_slot(data_output_node, pass_name)
                     # data_input = data_output_node.inputs[-1]
@@ -1675,10 +1824,15 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                     if not separate_data:
                         used_slots.add(pass_name)
 
+            # A layer without data passes does not need a data file at all
+            if separate_data and len(get_output_slots(layer_data_node)) == 0:
+                node_tree.nodes.remove(layer_data_node)
+                layer_data_node = None
+
             # Connect Unlinked Passes
             # Denoising Data passes are guides only — never write them to the EXR,
             # so exclude them here too (otherwise the catch-all would re-add them).
-            skip_unlinked = set(backup_only_passes) | set(denoising_data_passes)
+            skip_unlinked = set(backup_only_passes) | set(denoising_data_passes) | auto_sockets
             for output_socket in per_layer_node.outputs:
                 if not output_socket.is_unavailable and not output_socket.is_linked and output_socket.name not in skip_unlinked:
                     if output_socket.name not in layer_color_node.inputs:
@@ -1954,6 +2108,7 @@ classes = (
     RENDER_MANAGER_OT_create_render_nodes,
     RENDER_MANAGER_OT_copy_layer_settings,
     RENDER_MANAGER_OT_paste_layer_settings,
+    RENDER_MANAGER_OT_keep_auto_pass,
     RENDER_MANAGER_OT_view_layer_settings,
     RENDER_MANAGER_OT_add_render_layer,
     RENDER_MANAGER_OT_remove_render_layer,

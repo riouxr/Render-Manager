@@ -139,7 +139,15 @@ Denoising can be applied selectively per pass rather than only to the final comp
 **EEVEE passes:**
 - Image, Diffuse, Glossy, Transmission, Alpha, Emit, Environment, Shadow, AO
 
-Per-pass denoising **respects each view layer's existing pass configuration** — enabling a denoise toggle no longer force-enables render passes you deliberately turned off in **Render Layer Settings**. The toggles only control whether denoise nodes are created for passes that are already enabled. The *guide* passes the denoiser requires (**Normal**, and Cycles' **Denoising Data**) are still enabled automatically when a pass that depends on them is being denoised.
+Per-pass denoising **respects each view layer's existing pass configuration**. The toggles only create denoise nodes for passes you already enabled in **Render Layer Settings**.
+
+The *guide* passes the denoiser needs (**Normal**, and Cycles' **Denoising Data**) are turned on automatically when a pass that depends on them is denoised. Passes turned on this way are only ingredients:
+
+- they are rendered but **not written to the EXR**
+- they show an **auto** button instead of a checkbox in **Render Layer Settings**
+- they are turned off again the next time you press **Create Render Nodes** with the option that needed them disabled
+
+If you do want such a pass in your EXR, click its auto button to keep it as a regular pass, then press **Create Render Nodes**.
 
 Additional options:
 - **Save Noisy in File** — embed the noisy version alongside the denoised output in the same EXR.
@@ -159,6 +167,16 @@ Merges diffuse and glossy sub-passes into a single combined output to reduce the
 
 - **Cycles** → `Combine Diffuse + Glossy` merges direct, indirect, and color sub-passes into unified Diffuse, Glossy, and Transmission outputs.
 - **EEVEE** → produces `Diffuse Combined` and `Glossy Combined` slots.
+
+Combine works per layer and per group. A group (Diffuse, Glossy or Transmission) is combined on a layer only if you enabled **at least one** of its passes on that layer. The other sub-passes it needs are then turned on automatically (see the auto passes described under Per-Pass Denoising). Layers where you left a group completely off, such as a utility layer, are left alone.
+
+---
+
+### Render Layers From Other Scenes
+
+To include a view layer from another scene (for example masks rendered with EEVEE next to a Cycles beauty), add a **Render Layers** node pointing at that scene in the compositor and press **Create Render Nodes**. Render Manager keeps the node, gives it its own row and writes it to `<Scene>_<Layer>` files using that scene's render engine. These layers are not merged into the final composite. To stop including one, delete its Render Layers node and press **Create Render Nodes** again.
+
+Any other node you add by hand is still removed when the tree is rebuilt.
 
 ---
 
