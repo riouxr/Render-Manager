@@ -289,9 +289,13 @@ def gather_layer_settings(layer):
 
 def update_exr_compression(self, context):
     for scene in bpy.data.scenes:
-        if not scene.use_nodes:
+        if bpy.app.version >= (5, 0, 0):
+            node_tree = scene.compositing_node_group
+        else:
+            node_tree = scene.node_tree if scene.use_nodes else None
+        if node_tree is None:
             continue
-        for node in scene.node_tree.nodes:
+        for node in node_tree.nodes:
             if isinstance(node, bpy.types.CompositorNodeOutputFile):
                 codec = None
                 if "Color Output" in node.label:
@@ -303,7 +307,7 @@ def update_exr_compression(self, context):
                 elif "Noisy Output" in node.label or "Backup Output" in node.label:
                     codec = scene.render_manager.beauty_compression
                     node.format.exr_codec = codec
-                if codec in {"DWAA", "DWAB"}:
+                if codec in {"DWAA", "DWAB"} and hasattr(node.format, "exr_codec_level"):
                     node.format.exr_codec_level = scene.render_manager.dwaa_compression_level
 
 def apply_layer_settings(layer, settings):
