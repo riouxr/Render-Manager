@@ -197,7 +197,7 @@ Any other node you add by hand is still removed when the tree is rebuilt.
 | `DWAA` | Lossy, very small files |
 | `DWAB` | Lossy, block-based variant of DWAA |
 
-When DWAA or DWAB is selected, a **Compression Level** slider appears (range 0–500; Blender default is 45).
+When DWAA or DWAB is selected, a **Compression Level** slider appears (0 = smallest files, 100 = best quality; default is 90, matching Blender). Blender 4.2 ignores this setting.
 
 **Compatibility — Y-Up Fix**
 Enables a coordinate-system correction node for pipelines that expect Y-up orientation (e.g. game engines or certain compositing applications).

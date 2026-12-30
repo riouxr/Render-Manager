@@ -287,6 +287,15 @@ def gather_layer_settings(layer):
 
     return data
 
+def set_exr_compression(node, codec, level):
+    """Set the EXR codec of a File Output node, plus the level for DWAA/DWAB.
+
+    Blender has no dedicated DWA level property: it uses the format's quality.
+    """
+    node.format.exr_codec = codec
+    if codec in {"DWAA", "DWAB"}:
+        node.format.quality = level
+
 def update_exr_compression(self, context):
     for scene in bpy.data.scenes:
         if bpy.app.version >= (5, 0, 0):
@@ -297,18 +306,15 @@ def update_exr_compression(self, context):
             continue
         for node in node_tree.nodes:
             if isinstance(node, bpy.types.CompositorNodeOutputFile):
-                codec = None
                 if "Color Output" in node.label:
                     codec = scene.render_manager.beauty_compression
-                    node.format.exr_codec = codec
                 elif "Data Output" in node.label:
                     codec = scene.render_manager.data_compression
-                    node.format.exr_codec = codec
                 elif "Noisy Output" in node.label or "Backup Output" in node.label:
                     codec = scene.render_manager.beauty_compression
-                    node.format.exr_codec = codec
-                if codec in {"DWAA", "DWAB"} and hasattr(node.format, "exr_codec_level"):
-                    node.format.exr_codec_level = scene.render_manager.dwaa_compression_level
+                else:
+                    continue
+                set_exr_compression(node, codec, scene.render_manager.dwaa_compression_level)
 
 def apply_layer_settings(layer, settings):
     """
@@ -1256,7 +1262,8 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
 
 
             layer_color_node.format.file_format = "OPEN_EXR_MULTILAYER"
-            layer_color_node.format.exr_codec = scene.render_manager.beauty_compression
+            dwa_level = scene.render_manager.dwaa_compression_level
+            set_exr_compression(layer_color_node, scene.render_manager.beauty_compression, dwa_level)
             if not separate_data:
                 # Data passes are merged into this node; force 32-bit so passes
                 # like Depth/Normal/Vector keep full float precision.
@@ -1269,7 +1276,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
             layer_color_node.location = (x_pos + 4 * column_spacing, y_pos)
             if separate_data:
                 layer_data_node.format.file_format = "OPEN_EXR_MULTILAYER"
-                layer_data_node.format.exr_codec = scene.render_manager.data_compression
+                set_exr_compression(layer_data_node, scene.render_manager.data_compression, dwa_level)
                 layer_data_node.format.color_depth = "32"
                 output_node_clear_slot(layer_data_node)
                 layer_data_node.location = (x_pos + 5 * column_spacing, y_pos)
@@ -1294,6 +1301,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                 layer_noisy_node = node_tree.nodes.new("CompositorNodeOutputFile")
                 layer_noisy_node.label = f"{clean_layer_name} Noisy Output"
                 layer_noisy_node.format.file_format = "OPEN_EXR_MULTILAYER"
+                set_exr_compression(layer_noisy_node, scene.render_manager.beauty_compression, dwa_level)
                 
                 set_output_node_base_path(layer_noisy_node, layer_base_path, layer_noisy_filename)
 
@@ -1304,6 +1312,7 @@ class RENDER_MANAGER_OT_create_render_nodes(bpy.types.Operator):
                 layer_backup_node = node_tree.nodes.new("CompositorNodeOutputFile")
                 layer_backup_node.label = f"{clean_layer_name} Backup Output"
                 layer_backup_node.format.file_format = "OPEN_EXR_MULTILAYER"
+                set_exr_compression(layer_backup_node, scene.render_manager.beauty_compression, dwa_level)
 
                 set_output_node_base_path(layer_backup_node, layer_base_path, layer_backup_filename)
 
@@ -2011,8 +2020,8 @@ class RenderManagerSettings(bpy.types.PropertyGroup):
     )
     dwaa_compression_level: bpy.props.IntProperty(
         name="DWAA Compression Level",
-        description="Lossy compression level for DWAA/DWAB (0 = highest compression, 100 = lossless)",
-        default=45,
+        description="Quality of DWAA/DWAB compression (0 = smallest files, 100 = best quality). Blender 4.2 ignores this setting",
+        default=90,
         min=0,
         max=100,
         update=update_exr_compression
